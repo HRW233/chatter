@@ -17,6 +17,8 @@
 *::before,
 *::after { box-sizing: border-box; }
 
+[hidden] { display: none !important; }
+
 html, body { height: 100%; }
 
 body {
@@ -365,6 +367,25 @@ body {
 
 .conv-head { display: none; }
 
+.conv-home {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  font-family: var(--mono);
+  font-size: 16px;
+  line-height: 1;
+  color: var(--ink-3);
+  text-decoration: none;
+  border: 1px solid var(--hair-2);
+  border-radius: 2px;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.conv-home:hover { color: var(--ink); border-color: var(--ink); }
+
 .stream {
   flex: 1;
   overflow-y: auto;
@@ -475,6 +496,26 @@ body {
 .msg.grouped .msg-meta { display: none; }
 .msg.grouped .msg-text { margin-top: 0; }
 
+.msg-note {
+  align-self: center;
+  margin: 12px 0;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: 0.03em;
+  color: var(--ink-3);
+  text-align: center;
+}
+
+.msg-note::before {
+  content: "·";
+  margin-right: 7px;
+}
+
+.msg-note::after {
+  content: "·";
+  margin-left: 7px;
+}
+
 .msg.pending .msg-text { opacity: 0.62; }
 
 .msg.failed .msg-text {
@@ -576,28 +617,20 @@ body {
   .panel { padding: 22px 0 24px; }
   .panel + .panel { padding: 22px 0 24px; border-left: none; border-top: 1px solid var(--hair); }
 
-  .room { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
+  .room { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr); }
 
-  .rail {
-    flex-direction: row;
-    align-items: center;
-    gap: 12px;
-    padding: 12px 16px;
-    border-right: none;
-    border-bottom: 1px solid var(--hair);
-  }
-
-  .rail-home, .rail-room, .rail-section, .rail-foot, .invite { display: none; }
+  .rail { display: none; }
 
   .conv-head {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: 12px;
     padding: 12px 16px;
     border-bottom: 1px solid var(--hair);
     background: var(--paper);
   }
+
+  .conv-head-text { flex: 1; min-width: 0; }
 
   .conv-title {
     margin: 0;
@@ -612,6 +645,9 @@ body {
     font-family: var(--mono);
     font-size: 10.5px;
     color: var(--ink-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .stream { padding-top: 20px; }
