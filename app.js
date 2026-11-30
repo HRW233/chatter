@@ -77,6 +77,15 @@
     return text.charAt(0).toUpperCase() + text.slice(1);
   }
 
+  /* Saved rooms can carry a friendlier title than the code suggests. */
+  function roomTitle(code) {
+    try {
+      const saved = localStorage.getItem('chatter.title.' + code);
+      if (saved) return String(saved).slice(0, 60);
+    } catch (err) { /* private mode */ }
+    return titleFromCode(code);
+  }
+
   function normalizeCode(value) {
     const raw = String(value || '').trim().toLowerCase();
     if (!raw) return '';
@@ -153,11 +162,9 @@
     const code = match[1].toLowerCase();
     const name = readName();
     if (!name) {
+      /* The landing owns sign-in now: it can show the room we were headed to. */
       showView('landing');
-      $('join-code').value = code;
-      $('join-heading').textContent = 'Join ' + titleFromCode(code);
-      $('join-hint').textContent = 'Add your name to step into the room.';
-      $('join-name').focus();
+      document.dispatchEvent(new CustomEvent('chatter:needs-auth', { detail: { code: code } }));
       return;
     }
     if (code !== S.code) enterRoom(code, name);
@@ -178,17 +185,18 @@
     S.awayTimer = null;
     S.attempt = 0;
 
-    $('room-title').textContent = titleFromCode(code);
+    $('room-title').textContent = roomTitle(code);
     $('room-code').textContent = code;
-    $('conv-title').textContent = titleFromCode(code);
+    $('conv-title').textContent = roomTitle(code);
     $('conv-meta-code').textContent = code;
     $('typing').hidden = true;
     $('input').value = '';
     renderAll();
     renderPeople();
 
-    document.title = titleFromCode(code) + ' — chatter';
+    document.title = roomTitle(code) + ' — chatter';
     showView('room');
+    document.dispatchEvent(new CustomEvent('chatter:room-open', { detail: { code: code, title: roomTitle(code) } }));
     autoSize();
     setStatus('connecting');
 
@@ -305,8 +313,6 @@
     S.left = new Set();
     S.me = null;
     document.title = 'chatter — a room for two';
-    $('join-heading').textContent = 'Join a room';
-    $('join-hint').textContent = 'Paste the code a friend sent you.';
     showView('landing');
   }
 
@@ -781,6 +787,8 @@
       if (!name || !room) { toast('Add your name and a room name'); return; }
       const base = slugify(room) || 'room';
       const code = base + '-' + randomSuffix();
+      /* Keep the name they typed, not the slug it produced. */
+      try { localStorage.setItem('chatter.title.' + code, room.slice(0, 60)); } catch (err) { /* private mode */ }
       writeName(name);
       location.hash = '#/r/' + code;
       route();
@@ -863,6 +871,7 @@
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(autoSize);
 
     window.addEventListener('hashchange', route);
+    document.addEventListener('chatter:reroute', route);
     route();
   }
 
