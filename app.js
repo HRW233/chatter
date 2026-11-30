@@ -316,14 +316,14 @@
         let event;
         try { event = JSON.parse(line); } catch (err) { continue; }
         if (!event || event.event !== 'message' || typeof event.message !== 'string') continue;
-        ingest(event.message, event.time ? event.time * 1000 : Date.now());
+        ingest(event.message, event.time ? event.time * 1000 : Date.now(), true);
       }
     } catch (err) {
       /* offline: the live socket will still deliver new messages */
     }
   }
 
-  function ingest(raw, fallbackTs) {
+  function ingest(raw, fallbackTs, historical) {
     let payload;
     try { payload = JSON.parse(raw); } catch (err) { return; }
     if (!payload || typeof payload !== 'object' || payload.v !== 1) return;
@@ -341,7 +341,7 @@
     }
 
     if (payload.t === 'hi' || payload.t === 'ty' || payload.t === 'bye') {
-      onPresence(payload);
+      onPresence(payload, historical);
     }
   }
 
@@ -359,7 +359,7 @@
     sendPresence();
   }
 
-  function onPresence(p) {
+  function onPresence(p, historical) {
     const sid = String(p.s || '');
     if (!sid || sid === S.sid) return;
     const now = Date.now();
@@ -370,7 +370,9 @@
       S.peers.delete(sid);
       renderPeople();
       renderTyping();
-      if (!S.left.has(sid)) {
+      /* A leave in the cached backlog is from an earlier session: drop the peer,
+         but don't write a note about it into the fresh room. */
+      if (!historical && !S.left.has(sid)) {
         S.left.add(sid);
         addMessage({ note: true, text: name + ' left the room', ts: Date.now() });
       }
@@ -755,6 +757,8 @@
     });
 
     window.addEventListener('beforeunload', sendBye);
+
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(autoSize);
 
     window.addEventListener('hashchange', route);
     route();
