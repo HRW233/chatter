@@ -12,7 +12,7 @@
   const TOPIC_PREFIX = 'chatter-';
   const HISTORY_SINCE = '12h';
   const PRESENCE_MIN_GAP_MS = 45000;
-  const PEER_TTL_MS = 180000;
+  const PEER_TTL_MS = 90000;
   const TYPING_TTL_MS = 4500;
   const TYPING_MIN_GAP_MS = 4000;
   const GROUP_WINDOW_MS = 4 * 60 * 1000;
@@ -195,6 +195,10 @@
     if (window.innerWidth > 820) $('input').focus();
   }
 
+  /* A bye is best effort and idempotent: the friend drops us as soon as one
+     arrives, and a second bye from the same session never writes a second note.
+     So every exit signal can call it — a hidden tab, pagehide, unload, going
+     back to the landing page. */
   function sendBye() {
     if (!S.topic || !S.me || S.saidBye) return;
     S.saidBye = true;
@@ -206,6 +210,15 @@
         keepalive: true,
       }).catch(function () { /* leaving anyway */ });
     } catch (err) { /* leaving anyway */ }
+  }
+
+  /* Back in the room after a spell in the background: undo the bye, announce
+     presence immediately, and leave a later departure free to announce again. */
+  function announceBack() {
+    if (!S.topic || !S.me) return;
+    S.saidBye = false;
+    S.presenceAt = 0;
+    touchPresence();
   }
 
   function leaveRoom() {
@@ -748,14 +761,21 @@
     window.addEventListener('focus', touchPresence);
 
     document.addEventListener('visibilitychange', function () {
-      if (document.visibilityState !== 'visible' || !S.topic) return;
+      if (!S.topic) return;
+      /* iOS Safari usually kills a backgrounded tab without ever firing
+         pagehide or unload, so going hidden counts as leaving the room. */
+      if (document.visibilityState === 'hidden') {
+        sendBye();
+        return;
+      }
       if (!S.ws || S.ws.readyState > 1) {
         connect();
         loadHistory();
       }
-      touchPresence();
+      announceBack();
     });
 
+    window.addEventListener('pagehide', sendBye);
     window.addEventListener('beforeunload', sendBye);
 
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(autoSize);
