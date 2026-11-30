@@ -717,7 +717,11 @@
         toast('The endpoint answered, but Gmail access failed. Deploy the current Code.gs, reauthorize, then try again.');
         return;
       }
-      toast('That endpoint runs an older Code.gs. Deploy the current mail/Code.gs, then try again.');
+      if (res.error === 'bad_request') {
+        toast('That endpoint runs an older Code.gs. Deploy the current mail/Code.gs, then try again.');
+        return;
+      }
+      toast('The endpoint answered but could not confirm Gmail access. Try again in a minute.');
     }).catch(function () {
       toast('That URL did not answer like the Apps Script. Check the deployment and try again.');
     }).finally(function () {
