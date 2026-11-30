@@ -1,39 +1,30 @@
 'use strict';
 
 /*
- * chatter accounts — an email code for sign-in, the room codes you have saved,
+ * chatter accounts — a name and password, the room codes you have saved,
  * friends, and the theme switch.
  *
- * Code emails are sent by the Google Apps Script in mail/: it runs under your
- * Gmail account and files every message under the "free buff" label. Put its
- * /exec URL in config.js (or paste it into the setup card once).
- *
- * With no endpoint configured the same API runs in this browser so the app is
- * still usable: codes appear on screen and accounts stay local. The banner on
- * the sign-in card says so.
+ * This is a static site with no server: accounts live in this browser. A
+ * password is only ever stored as a salted PBKDF2-SHA256 hash, and nothing is
+ * sent anywhere.
  */
 (function () {
   const $ = function (id) { return document.getElementById(id); };
-  const CONFIG = window.CHATTER_CONFIG || {};
   const LS = {
+    accounts: 'chatter.accounts',
     session: 'chatter.session',
-    mail: 'chatter.mail',
     theme: 'chatter.theme',
   };
-  const RESEND_SECONDS = 30;
   const COLORS = ['#2e4bff', '#b4351e', '#1f7a5c', '#7a4bc4', '#a8672a', '#0f6e8c'];
+  const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
+  const ITERATIONS = 150000;
+  const MIN_PASSWORD = 6;
 
   const state = {
     session: null,
     mode: 'signin',
-    step: 'email',
-    email: '',
-    name: '',
     busy: false,
     pendingRoom: null,
-    previewCode: '',
-    cooldownUntil: 0,
-    cooldownTimer: null,
   };
 
   /* ---------------- storage ---------------- */
@@ -51,11 +42,8 @@
 
   /* ---------------- small helpers ---------------- */
 
-  function normEmail(value) { return String(value || '').trim().toLowerCase().slice(0, 254); }
-  function validEmail(email) { return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email); }
-  function cleanName(value) { return String(value || '').trim().replace(/\s+/g, ' ').slice(0, 24); }
-  function cleanDigits(value) { return String(value || '').replace(/\D/g, '').slice(0, 6); }
-  function cleanTitle(value) { return String(value || '').trim().replace(/\s+/g, ' ').slice(0, 60); }
+  function normName(value) { return String(value || '').trim().replace(/\s+/g, ' ').slice(0, 24); }
+  function nameKey(value) { return normName(value).toLowerCase(); }
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -79,9 +67,9 @@
     return text.charAt(0).toUpperCase() + text.slice(1);
   }
 
-  /* A room shared by exactly two accounts: both sides compute the same code. */
-  function dmCode(emailA, emailB) {
-    const pair = [normEmail(emailA), normEmail(emailB)].sort().join('|');
+  /* A room shared by two names: both sides compute the same code. */
+  function dmCode(nameA, nameB) {
+    const pair = [nameKey(nameA), nameKey(nameB)].sort().join('|');
     let h = 2166136261;
     for (let i = 0; i < pair.length; i += 1) {
       h ^= pair.charCodeAt(i);
@@ -100,12 +88,11 @@
     toastTimer = setTimeout(function () { box.classList.remove('show'); }, 2400);
   }
 
-  function note(id, message, ok) {
-    const box = $(id);
+  function note(message) {
+    const box = $('auth-note');
     if (!box) return;
     box.textContent = message || '';
     box.hidden = !message;
-    box.classList.toggle('ok', !!ok);
   }
 
   /* ---------------- theme ---------------- */
@@ -133,49 +120,65 @@
     applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
   }
 
-  /* ---------------- mail endpoint ---------------- */
+  /* ---------------- accounts ---------------- */
 
-  function endpoint() {
-    const configured = lsGet(LS.mail) || CONFIG.mailEndpoint || '';
-    return String(configured).trim().replace(/\/+$/, '');
+  function readAccounts() {
+    const db = readJSON(LS.accounts, {});
+    return db && typeof db === 'object' ? db : {};
   }
 
-  function liveMail() { return /^https:\/\/[^\s/]+/.test(endpoint()); }
+  function writeAccounts(db) { writeJSON(LS.accounts, db); }
 
-  let jsonpId = 0;
-  function jsonp(url, payload, timeoutMs) {
-    return new Promise(function (resolve, reject) {
-      const name = 'chatterCb' + Date.now().toString(36) + (jsonpId += 1);
-      const script = document.createElement('script');
-      let done = false;
-
-      function finish() {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        delete window[name];
-        if (script.parentNode) script.parentNode.removeChild(script);
-      }
-
-      const timer = setTimeout(function () { finish(); reject(new Error('timeout')); }, timeoutMs || 15000);
-
-      window[name] = function (data) { finish(); resolve(data); };
-      script.onerror = function () { finish(); reject(new Error('network')); };
-      script.src = url + (url.indexOf('?') === -1 ? '?' : '&') +
-        'callback=' + encodeURIComponent(name) +
-        '&payload=' + encodeURIComponent(JSON.stringify(payload)) +
-        '&_=' + Date.now();
-      document.head.appendChild(script);
-    });
+  function currentAccount() {
+    if (!state.session) return null;
+    return readAccounts()[state.session.key] || null;
   }
 
-  function api(action, data) {
-    const payload = Object.assign({ action: action }, data || {});
-    if (!liveMail()) return window.CHATTER_PREVIEW.call(payload);
-    return jsonp(endpoint(), payload).then(function (res) {
-      if (!res || typeof res !== 'object') throw new Error('bad_response');
-      return res;
-    });
+  function saveAccount(account) {
+    if (!state.session) return;
+    const db = readAccounts();
+    db[state.session.key] = account;
+    writeAccounts(db);
+  }
+
+  function cryptoReady() {
+    return !!(window.crypto && window.crypto.subtle && window.crypto.getRandomValues && window.TextEncoder);
+  }
+
+  function toB64(bytes) {
+    const view = new Uint8Array(bytes);
+    let out = '';
+    for (let i = 0; i < view.length; i += 1) out += String.fromCharCode(view[i]);
+    return btoa(out);
+  }
+
+  function fromB64(text) {
+    const bin = atob(String(text || ''));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  async function hashPassword(password, saltB64) {
+    const material = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(password),
+      'PBKDF2',
+      false,
+      ['deriveBits']
+    );
+    const bits = await crypto.subtle.deriveBits(
+      { name: 'PBKDF2', salt: fromB64(saltB64), iterations: ITERATIONS, hash: 'SHA-256' },
+      material,
+      256
+    );
+    return toB64(bits);
+  }
+
+  function randomSalt() {
+    const salt = new Uint8Array(16);
+    crypto.getRandomValues(salt);
+    return toB64(salt);
   }
 
   /* ---------------- session ---------------- */
@@ -186,27 +189,6 @@
     });
   }
 
-  function syncNameInputs() {
-    const name = state.session ? state.session.profile.name : '';
-    ['create-name', 'join-name'].forEach(function (id) {
-      const input = $(id);
-      if (input) input.value = name;
-    });
-  }
-
-  function setSession(data) {
-    state.session = {
-      token: data.token,
-      profile: data.profile,
-      rooms: data.rooms || [],
-      friends: data.friends || [],
-    };
-    writeJSON(LS.session, state.session);
-    lsSet('chatter.name', state.session.profile.name);
-    cacheTitles(state.session.rooms);
-    syncNameInputs();
-  }
-
   function clearRoomTitles() {
     try {
       Object.keys(localStorage)
@@ -215,13 +197,30 @@
     } catch (err) { /* private mode */ }
   }
 
+  function syncNameInputs() {
+    const name = state.session ? state.session.name : '';
+    ['create-name', 'join-name'].forEach(function (id) {
+      const input = $(id);
+      if (input) input.value = name;
+    });
+  }
+
+  function startSession(account) {
+    state.session = {
+      key: nameKey(account.name),
+      name: account.name,
+      expires: Date.now() + SESSION_MS,
+    };
+    writeJSON(LS.session, state.session);
+    lsSet('chatter.name', account.name);
+    cacheTitles(account.rooms || []);
+    syncNameInputs();
+  }
+
   function clearSession() {
     state.session = null;
-    state.previewCode = '';
-    state.step = 'email';
+    state.pendingRoom = null;
     state.mode = 'signin';
-    state.email = '';
-    state.name = '';
     lsRemove(LS.session);
     lsRemove('chatter.name');
     clearRoomTitles();
@@ -230,199 +229,111 @@
 
   /* ---------------- auth ui ---------------- */
 
-  function messageFor(error) {
-    switch (error) {
-      case 'no_account': return 'No chatter account uses that email yet.';
-      case 'account_exists': return 'That email already has an account.';
-      case 'rate_limited': return 'That was quick — wait a moment before asking for another code.';
-      case 'mail_failed': return 'The code could not be emailed just now. Try again in a minute.';
-      case 'bad_code': return 'That code does not match. Check the email and try again.';
-      case 'expired': return 'That code has expired. Send a new one.';
-      case 'too_many_attempts': return 'Too many tries on that code. Send a new one.';
-      case 'bad_email': return 'Enter a valid email address.';
-      case 'bad_name': return 'Add the name friends will see.';
-      case 'unauthorized': return 'Your session ended. Sign in again.';
-      case 'self': return 'That is your own email.';
-      case 'server_error': return 'The mail service had a problem. Try again.';
-      default: return 'Something went wrong. Try again.';
-    }
-  }
-
   function applyPendingCopy() {
     if (state.pendingRoom) {
       $('auth-hero').textContent = 'Join ' + prettyCode(state.pendingRoom) + '.';
-      $('auth-sub').textContent = 'Sign in to step into the room — we email a six-digit code.';
+      $('auth-sub').textContent = 'Sign in to step into the room.';
     } else {
       $('auth-hero').textContent = 'Sign in. Your rooms are waiting.';
-      $('auth-sub').textContent = 'We email you a six-digit code — no password to remember.';
+      $('auth-sub').textContent = 'Choose a name and password — no email, no codes.';
     }
   }
 
   function syncAuthCopy() {
     const signup = state.mode === 'signup';
     $('auth-title').textContent = signup ? 'Create your account' : 'Sign in';
-    $('auth-hint').textContent = signup ? 'One email, one code, no password.' : 'Use the email on your account.';
-    $('auth-name-field').hidden = !signup;
-    $('auth-submit').textContent = signup ? 'Create account and email a code' : 'Email me a sign-in code';
+    $('auth-hint').textContent = signup
+      ? 'Choose a name and a password. Six characters or more.'
+      : 'Use the name and password on your account.';
+    $('auth-submit').textContent = signup ? 'Create account' : 'Sign in';
     $('auth-switch').textContent = signup ? 'I already have an account' : 'Create an account';
-  }
-
-  function showEmailStep() {
-    state.step = 'email';
-    $('auth-form').hidden = false;
-    $('code-form').hidden = true;
-    note('auth-note', '');
-    note('code-note', '');
-    clearInterval(state.cooldownTimer);
-    state.cooldownTimer = null;
-    state.cooldownUntil = 0;
-    const resendButton = $('code-resend');
-    resendButton.disabled = false;
-    resendButton.textContent = 'Send a new code';
-    $('auth-email').value = state.email || '';
-    $('auth-name').value = state.name || '';
-    syncAuthCopy();
-    applyPendingCopy();
-  }
-
-  function renderPreviewCode() {
-    const box = $('preview-code');
-    if (!state.previewCode) { box.hidden = true; box.textContent = ''; return; }
-    box.textContent = 'Preview code: ';
-    box.appendChild(el('strong', '', state.previewCode));
-    box.hidden = false;
-  }
-
-  function showCodeStep() {
-    state.step = 'code';
-    $('auth-form').hidden = true;
-    $('code-form').hidden = false;
-    $('code-hint').textContent = 'We sent a six-digit code to ' + state.email + '. It expires in ten minutes.';
-    $('code-input').value = '';
-    note('code-note', '');
-    renderPreviewCode();
-    applyPendingCopy();
-    startCooldown();
-    $('code-input').focus();
-  }
-
-  function tickCooldown() {
-    const button = $('code-resend');
-    const left = Math.ceil((state.cooldownUntil - Date.now()) / 1000);
-    if (left > 0) {
-      button.disabled = true;
-      button.textContent = 'Resend in ' + left + 's';
-      return;
-    }
-    if (state.cooldownTimer) { clearInterval(state.cooldownTimer); state.cooldownTimer = null; }
-    button.disabled = false;
-    button.textContent = 'Send a new code';
-  }
-
-  function startCooldown() {
-    state.cooldownUntil = Date.now() + RESEND_SECONDS * 1000;
-    clearInterval(state.cooldownTimer);
-    tickCooldown();
-    state.cooldownTimer = setInterval(tickCooldown, 500);
-  }
-
-  function setBusy(id, busy, label) {
-    const button = $(id);
-    if (!button) return;
-    button.disabled = busy;
-    button.setAttribute('aria-busy', busy ? 'true' : 'false');
-    if (busy) {
-      if (label) button.textContent = label;
-      return;
-    }
-    if (id === 'auth-submit') syncAuthCopy();
-    else if (id === 'code-submit') button.textContent = 'Verify code';
+    $('auth-password').setAttribute('autocomplete', signup ? 'new-password' : 'current-password');
   }
 
   function setMode(mode, keepNote) {
     state.mode = mode === 'signup' ? 'signup' : 'signin';
     syncAuthCopy();
-    if (!keepNote) note('auth-note', '');
-    if (state.mode === 'signup') $('auth-name').focus();
-    else $('auth-email').focus();
+    if (!keepNote) note('');
+    $('auth-name').focus();
+  }
+
+  function setBusy(busy) {
+    const submit = $('auth-submit');
+    submit.disabled = busy;
+    submit.setAttribute('aria-busy', busy ? 'true' : 'false');
+    $('auth-switch').disabled = busy;
+    if (busy) submit.textContent = state.mode === 'signup' ? 'Creating…' : 'Signing in…';
+    else syncAuthCopy();
   }
 
   function showAuth() {
     $('auth-view').hidden = false;
     $('home-view').hidden = true;
-    if (state.step === 'code' && state.email) showCodeStep();
-    else showEmailStep();
+    state.mode = 'signin';
+    $('auth-password').value = '';
+    syncAuthCopy();
+    applyPendingCopy();
+    note('');
+    $('auth-name').focus();
   }
 
-  async function submitEmail(event) {
+  async function submitAuth(event) {
     event.preventDefault();
     if (state.busy) return;
-    const email = normEmail($('auth-email').value);
-    const name = cleanName($('auth-name').value);
-    if (!validEmail(email)) {
-      note('auth-note', 'Enter a valid email address.');
-      $('auth-email').focus();
-      return;
-    }
-    if (state.mode === 'signup' && !name) {
-      note('auth-note', 'Add the name friends will see.');
+
+    const name = normName($('auth-name').value);
+    const password = $('auth-password').value;
+    if (name.length < 2) {
+      note('Use at least two characters for your name.');
       $('auth-name').focus();
       return;
     }
-
-    state.busy = true;
-    setBusy('auth-submit', true, state.mode === 'signup' ? 'Creating…' : 'Sending…');
-    try {
-      const res = await api('start', { mode: state.mode, email: email, name: name });
-      if (!res.ok) {
-        if (res.error === 'no_account') {
-          setMode('signup', true);
-          note('auth-note', 'No account for that email yet — create one below.');
-        } else if (res.error === 'account_exists') {
-          setMode('signin', true);
-          note('auth-note', 'That email already has an account — sign in instead.');
-        } else {
-          note('auth-note', messageFor(res.error));
-        }
-        return;
-      }
-      state.email = email;
-      state.name = name;
-      state.previewCode = res.previewCode || '';
-      showCodeStep();
-    } catch (err) {
-      note('auth-note', 'Could not reach the mail service. Check your connection and try again.');
-    } finally {
-      state.busy = false;
-      setBusy('auth-submit', false);
+    if (password.length < MIN_PASSWORD) {
+      note('Use at least six characters for your password.');
+      $('auth-password').focus();
+      return;
     }
-  }
-
-  async function submitCode(event) {
-    event.preventDefault();
-    if (state.busy) return;
-    const code = cleanDigits($('code-input').value);
-    if (code.length !== 6) {
-      note('code-note', 'Enter the six digits from the email.');
-      $('code-input').focus();
+    if (!cryptoReady()) {
+      note('This browser cannot keep an account. Open the site over https in a modern browser.');
       return;
     }
 
     state.busy = true;
-    setBusy('code-submit', true, 'Verifying…');
+    setBusy(true);
     try {
-      const res = await api('verify', { email: state.email, code: code });
-      if (!res.ok) {
-        note('code-note', messageFor(res.error));
-        if (res.error === 'expired' || res.error === 'too_many_attempts') {
-          state.cooldownUntil = 0;
-          tickCooldown();
+      const db = readAccounts();
+      const key = nameKey(name);
+
+      if (state.mode === 'signup') {
+        if (db[key]) {
+          setMode('signin', true);
+          note('That name is taken. Sign in instead.');
+          return;
         }
-        return;
+        const salt = randomSalt();
+        const hash = await hashPassword(password, salt);
+        const account = {
+          name: name,
+          salt: salt,
+          hash: hash,
+          created: Date.now(),
+          rooms: [],
+          friends: [],
+        };
+        db[key] = account;
+        writeAccounts(db);
+        startSession(account);
+      } else {
+        const account = db[key];
+        const hash = account ? await hashPassword(password, account.salt) : '';
+        if (!account || hash !== account.hash) {
+          note('No account matches that name and password.');
+          return;
+        }
+        startSession(account);
       }
-      setSession({ token: res.token, profile: res.profile, rooms: res.rooms, friends: res.friends });
-      state.previewCode = '';
-      state.step = 'email';
+
+      $('auth-password').value = '';
       const pending = state.pendingRoom;
       state.pendingRoom = null;
       renderHome(!pending);
@@ -431,35 +342,18 @@
         document.dispatchEvent(new Event('chatter:reroute'));
       }
     } catch (err) {
-      note('code-note', 'Could not reach the mail service. Try again.');
+      note('Could not use this browser’s account storage. Try a normal (not private) window.');
     } finally {
       state.busy = false;
-      setBusy('code-submit', false);
+      setBusy(false);
     }
   }
 
-  async function resend() {
-    if (state.busy || Date.now() < state.cooldownUntil) return;
-    state.busy = true;
-    try {
-      const res = await api('start', { mode: state.mode, email: state.email, name: state.name });
-      if (!res.ok) {
-        note('code-note', messageFor(res.error));
-        if (res.error === 'rate_limited') startCooldown();
-        return;
-      }
-      state.previewCode = res.previewCode || '';
-      $('code-input').value = '';
-      renderPreviewCode();
-      note('code-note', 'A new code is on its way.', true);
-      startCooldown();
-      $('code-input').focus();
-    } catch (err) {
-      note('code-note', 'Could not send a new code. Try again.');
-    } finally {
-      state.busy = false;
-      tickCooldown();
-    }
+  function signOut() {
+    clearSession();
+    if (location.hash.indexOf('#/r/') === 0) location.hash = '#/';
+    showAuth();
+    toast('Signed out');
   }
 
   /* ---------------- home ---------------- */
@@ -468,7 +362,7 @@
     if (!state.session) { showAuth(); return; }
     $('auth-view').hidden = true;
     $('home-view').hidden = false;
-    $('home-sub').textContent = 'Signed in as ' + state.session.profile.email + '. Every room you open is saved here.';
+    $('home-sub').textContent = 'Signed in as ' + state.session.name + '. Every room you open is saved here.';
     syncNameInputs();
     renderRooms();
     renderFriends();
@@ -477,7 +371,10 @@
 
   function renderRooms() {
     const list = $('rooms');
-    const rooms = (state.session && state.session.rooms) || [];
+    const account = currentAccount();
+    const rooms = (account && account.rooms ? account.rooms.slice() : []).sort(function (a, b) {
+      return (b.updatedAt || 0) - (a.updatedAt || 0);
+    });
     list.textContent = '';
     $('rooms-count').textContent = rooms.length ? String(rooms.length) : '';
     if (!rooms.length) {
@@ -507,49 +404,50 @@
 
   function renderFriends() {
     const list = $('friends');
-    const friends = (state.session && state.session.friends) || [];
+    const account = currentAccount();
+    const friends = (account && account.friends ? account.friends.slice() : []).sort(function (a, b) {
+      return String(a.name).localeCompare(String(b.name));
+    });
     list.textContent = '';
     $('friends-count').textContent = friends.length ? String(friends.length) : '';
     if (!friends.length) {
-      list.appendChild(el('li', 'empty-row', 'No friends yet. Add someone by email below.'));
+      list.appendChild(el('li', 'empty-row', 'No friends yet. Add someone by name below.'));
       return;
     }
     friends.forEach(function (friend) {
       const row = el('li', 'friend-row');
       const dot = el('span', 'friend-dot');
-      dot.style.setProperty('--c', colorFor(friend.name || friend.email));
+      dot.style.setProperty('--c', colorFor(friend.name));
       const main = el('div', 'friend-main');
-      main.appendChild(el('span', 'friend-name', friend.name || friend.email));
-      main.appendChild(el('span', 'friend-email', friend.email));
+      main.appendChild(el('span', 'friend-name', friend.name));
       const actions = el('div', 'row-actions');
       const chat = el('button', 'btn btn-ghost', 'Chat');
       const remove = el('button', 'link-btn', 'Remove');
-      const label = friend.name || friend.email;
       let armed = false;
       let disarm = null;
       chat.type = 'button';
       remove.type = 'button';
-      remove.setAttribute('aria-label', 'Remove ' + label);
+      remove.setAttribute('aria-label', 'Remove ' + friend.name);
       chat.addEventListener('click', function () { startFriendChat(friend); });
       remove.addEventListener('click', function () {
-        /* Unfriending is mutual: make the second click deliberate. */
+        /* Removing a friend is easy to do by accident: ask for a second click. */
         if (!armed) {
           armed = true;
           remove.textContent = 'Remove?';
-          remove.setAttribute('aria-label', 'Confirm removing ' + label);
-          toast('Click Remove? again to unfriend ' + label + '. This removes the link for both of you.');
+          remove.setAttribute('aria-label', 'Confirm removing ' + friend.name);
+          toast('Click Remove? again to remove ' + friend.name + '.');
           clearTimeout(disarm);
           disarm = setTimeout(function () {
             armed = false;
             if (remove.isConnected) {
               remove.textContent = 'Remove';
-              remove.setAttribute('aria-label', 'Remove ' + label);
+              remove.setAttribute('aria-label', 'Remove ' + friend.name);
             }
           }, 5000);
           return;
         }
         clearTimeout(disarm);
-        removeFriend(friend.email);
+        removeFriend(friend.key);
       });
       actions.appendChild(chat);
       actions.appendChild(remove);
@@ -569,165 +467,66 @@
 
   function startFriendChat(friend) {
     if (!state.session) return;
-    const code = dmCode(state.session.profile.email, friend.email);
-    const title = 'Chat with ' + (friend.name || friend.email);
+    const code = dmCode(state.session.name, friend.name);
+    const title = 'Chat with ' + friend.name;
     lsSet('chatter.title.' + code, title);
     openRoom(code, title);
   }
 
-  async function forgetRoom(code) {
-    if (!state.session) return;
-    try {
-      const res = await api('forgetRoom', { token: state.session.token, code: code });
-      if (!res.ok) { toast('Could not forget that room.'); return; }
-      state.session.rooms = res.rooms || [];
-      writeJSON(LS.session, state.session);
-      renderRooms();
-      toast('Room removed from your list');
-    } catch (err) {
-      toast('Could not forget that room.');
+  function upsertRoom(code, title) {
+    const account = currentAccount();
+    if (!account) return;
+    account.rooms = account.rooms || [];
+    const now = Date.now();
+    const existing = account.rooms.filter(function (room) { return room.code === code; })[0];
+    if (existing) {
+      if (title) existing.title = String(title).slice(0, 60);
+      existing.updatedAt = now;
+    } else {
+      account.rooms.push({ code: code, title: String(title || prettyCode(code)).slice(0, 60), updatedAt: now });
     }
+    saveAccount(account);
   }
 
-  async function addFriend(event) {
+  function forgetRoom(code) {
+    const account = currentAccount();
+    if (!account) return;
+    account.rooms = (account.rooms || []).filter(function (room) { return room.code !== code; });
+    saveAccount(account);
+    renderRooms();
+    toast('Room removed from your list');
+  }
+
+  function addFriend(event) {
     event.preventDefault();
-    if (!state.session || state.busy) return;
-    const email = normEmail($('friend-email').value);
-    if (!validEmail(email)) { toast('Enter a valid email address.'); return; }
-    if (email === state.session.profile.email) { toast('That is your own email.'); return; }
-
-    state.busy = true;
-    const button = $('friend-form').querySelector('button');
-    button.disabled = true;
-    try {
-      const res = await api('addFriend', { token: state.session.token, email: email });
-      if (!res.ok) { toast(messageFor(res.error)); return; }
-      state.session.friends = res.friends || [];
-      writeJSON(LS.session, state.session);
-      renderFriends();
-      $('friend-email').value = '';
-      toast('Friend added');
-    } catch (err) {
-      toast('Could not add that friend. Try again.');
-    } finally {
-      state.busy = false;
-      button.disabled = false;
-    }
-  }
-
-  function removeFriend(email) {
     if (!state.session) return;
-    api('removeFriend', { token: state.session.token, email: email }).then(function (res) {
-      if (!res.ok) { toast('Could not remove that friend.'); return; }
-      state.session.friends = res.friends || [];
-      writeJSON(LS.session, state.session);
-      renderFriends();
-      toast('Friend removed');
-    }).catch(function () { toast('Could not remove that friend.'); });
-  }
+    const name = normName($('friend-name').value);
+    if (name.length < 2) { toast('Enter the name they use in chatter.'); return; }
+    const key = nameKey(name);
+    if (key === state.session.key) { toast('That is your own name.'); return; }
 
-  function signOut() {
-    const token = state.session && state.session.token;
-    if (token) api('signout', { token: token }).catch(function () { /* best effort */ });
-    clearSession();
-    state.pendingRoom = null;
-    if (location.hash.indexOf('#/r/') === 0) location.hash = '#/';
-    showAuth();
-    toast('Signed out');
-  }
-
-  /* ---------------- session refresh ---------------- */
-
-  function refreshSession() {
-    if (!state.session) return;
-    const token = state.session.token;
-    api('session', { token: token }).then(function (res) {
-      if (!res.ok) {
-        if (res.error === 'unauthorized') {
-          clearSession();
-          if (location.hash.indexOf('#/r/') !== 0) showAuth();
-        }
-        return;
-      }
-      if (!state.session || state.session.token !== token) return;
-      state.session.profile = res.profile;
-      state.session.rooms = res.rooms || [];
-      state.session.friends = res.friends || [];
-      writeJSON(LS.session, state.session);
-      lsSet('chatter.name', res.profile.name);
-      cacheTitles(state.session.rooms);
-      syncNameInputs();
-      if (location.hash.indexOf('#/r/') === 0) renderRooms();
-      else renderHome();
-      document.dispatchEvent(new Event('chatter:reroute'));
-    }).catch(function () { /* offline: keep using the cached account */ });
-  }
-
-  /* ---------------- mail setup ---------------- */
-
-  function updateMailUI() {
-    const live = liveMail();
-    const override = lsGet(LS.mail) || '';
-    $('preview-banner').hidden = live;
-    /* The setup stays reachable in live mode: a typo must never trap the user. */
-    $('mail-setup').hidden = false;
-    $('mail-endpoint').value = override;
-    $('mail-reset').hidden = !override;
-    if (!live) {
-      $('preview-banner').textContent = 'Preview mode: no email is sent. Your code appears on screen and accounts stay in this browser. Open Email delivery below to send real codes.';
-      $('mail-status').textContent = 'Preview mode: no email is sent.';
+    const account = currentAccount();
+    if (!account) return;
+    account.friends = account.friends || [];
+    if (account.friends.some(function (friend) { return friend.key === key; })) {
+      toast('Already a friend');
       return;
     }
-    let host = endpoint();
-    try { host = new URL(endpoint()).host; } catch (err) { /* show the raw value */ }
-    $('mail-status').textContent = 'Using ' + host + '. Codes are emailed and filed under the free buff label.';
+    const existing = readAccounts()[key];
+    account.friends.push({ key: key, name: existing ? existing.name : name });
+    saveAccount(account);
+    renderFriends();
+    $('friend-name').value = '';
+    toast('Friend added');
   }
 
-  function saveMailEndpoint(event) {
-    event.preventDefault();
-    const raw = $('mail-endpoint').value.trim();
-    if (!raw) {
-      lsRemove(LS.mail);
-      location.reload();
-      return;
-    }
-    if (!/^https:\/\/[^\s]+$/.test(raw)) {
-      toast('Use the https Web App URL.');
-      return;
-    }
-
-    const url = raw.replace(/\/+$/, '');
-    const button = $('mail-form').querySelector('button');
-    const label = button.textContent;
-    button.disabled = true;
-    button.textContent = 'Checking…';
-    toast('Checking the endpoint…');
-
-    /* ping only answers after this deployment proves Gmail access and the
-       "free buff" label, so a broken setup cannot be saved as working. */
-    jsonp(url, { action: 'ping' }, 12000).then(function (res) {
-      if (!res || typeof res !== 'object') throw new Error('bad_response');
-      if (res.ok) {
-        lsSet(LS.mail, url);
-        toast('Endpoint saved. Gmail access confirmed.');
-        setTimeout(function () { location.reload(); }, 600);
-        return;
-      }
-      if (res.error === 'mail_failed') {
-        toast('The endpoint answered, but Gmail access failed. Deploy the current Code.gs, reauthorize, then try again.');
-        return;
-      }
-      if (res.error === 'bad_request') {
-        toast('That endpoint runs an older Code.gs. Deploy the current mail/Code.gs, then try again.');
-        return;
-      }
-      toast('The endpoint answered but could not confirm Gmail access. Try again in a minute.');
-    }).catch(function () {
-      toast('That URL did not answer like the Apps Script. Check the deployment and try again.');
-    }).finally(function () {
-      button.disabled = false;
-      button.textContent = label;
-    });
+  function removeFriend(key) {
+    const account = currentAccount();
+    if (!account) return;
+    account.friends = (account.friends || []).filter(function (friend) { return friend.key !== key; });
+    saveAccount(account);
+    renderFriends();
+    toast('Friend removed');
   }
 
   /* ---------------- events ---------------- */
@@ -737,37 +536,15 @@
       button.addEventListener('click', toggleTheme);
     });
 
-    $('auth-form').addEventListener('submit', submitEmail);
-    $('code-form').addEventListener('submit', submitCode);
-    $('code-resend').addEventListener('click', resend);
-
+    $('auth-form').addEventListener('submit', submitAuth);
     $('auth-switch').addEventListener('click', function () {
       setMode(state.mode === 'signin' ? 'signup' : 'signin');
     });
-
-    $('code-change').addEventListener('click', function () {
-      state.step = 'email';
-      state.previewCode = '';
-      showEmailStep();
-      $('auth-email').focus();
-    });
-
-    $('code-input').addEventListener('input', function () {
-      const digits = cleanDigits(this.value);
-      if (this.value !== digits) this.value = digits;
-    });
-
     $('signout').addEventListener('click', signOut);
     $('friend-form').addEventListener('submit', addFriend);
-    $('mail-form').addEventListener('submit', saveMailEndpoint);
-    $('mail-reset').addEventListener('click', function () {
-      lsRemove(LS.mail);
-      location.reload();
-    });
 
     document.addEventListener('chatter:needs-auth', function (event) {
       state.pendingRoom = (event.detail && event.detail.code) || null;
-      state.step = 'email';
       showAuth();
     });
 
@@ -776,18 +553,8 @@
       const detail = event.detail || {};
       if (!detail.code) return;
       cacheTitles([{ code: detail.code, title: detail.title }]);
-      const known = (state.session.rooms || []).filter(function (room) { return room.code === detail.code; })[0];
-      if (known && known.title === (detail.title || known.title)) return;
-      api('saveRoom', {
-        token: state.session.token,
-        code: detail.code,
-        title: detail.title || prettyCode(detail.code),
-      }).then(function (res) {
-        if (!res || !res.ok || !res.rooms) return;
-        state.session.rooms = res.rooms;
-        writeJSON(LS.session, state.session);
-        renderRooms();
-      }).catch(function () { /* the next visit tries again */ });
+      upsertRoom(detail.code, detail.title);
+      renderRooms();
     });
 
     window.addEventListener('hashchange', function () {
@@ -803,25 +570,24 @@
   function boot() {
     initTheme();
     wire();
-    updateMailUI();
 
     const cached = readJSON(LS.session, null);
-    if (cached && cached.token && cached.profile && cached.profile.email) {
+    const db = readAccounts();
+    if (cached && cached.key && db[cached.key] && (!cached.expires || cached.expires > Date.now())) {
       state.session = {
-        token: cached.token,
-        profile: cached.profile,
-        rooms: cached.rooms || [],
-        friends: cached.friends || [],
+        key: cached.key,
+        name: db[cached.key].name,
+        expires: cached.expires || 0,
       };
-      lsSet('chatter.name', cached.profile.name);
-      cacheTitles(state.session.rooms);
+      lsSet('chatter.name', state.session.name);
+      cacheTitles(db[cached.key].rooms || []);
+      syncNameInputs();
+      renderHome();
+    } else {
+      if (cached) lsRemove(LS.session);
+      lsRemove('chatter.name');
+      showAuth();
     }
-    syncNameInputs();
-
-    if (state.session) renderHome();
-    else showAuth();
-
-    if (state.session) refreshSession();
   }
 
   if (document.readyState === 'loading') {

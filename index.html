@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="color-scheme" content="light dark" />
 <title>chatter — a room for two</title>
-<meta name="description" content="Open a room, invite one friend, and talk. Sign in with a code sent to your email." />
+<meta name="description" content="Open a room, invite one friend, and talk. Sign in with a name and password." />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23141815'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%232e4bff'/%3E%3C/svg%3E" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -37,71 +37,40 @@
   <main class="landing-main">
     <section id="auth-view" aria-labelledby="auth-hero">
       <h1 class="hero" id="auth-hero">Sign in. Your rooms are waiting.</h1>
-      <p class="hero-sub" id="auth-sub">We email you a six-digit code — no password to remember.</p>
+      <p class="hero-sub" id="auth-sub">Choose a name and password — no email, no codes.</p>
 
       <div class="auth-wrap">
         <form class="auth-card" id="auth-form" novalidate autocomplete="on">
           <h2 class="auth-title" id="auth-title">Sign in</h2>
-          <p class="panel-hint" id="auth-hint">Use the email on your account.</p>
+          <p class="panel-hint" id="auth-hint">Use the name and password on your account.</p>
 
-          <div class="field" id="auth-name-field" hidden>
-            <label for="auth-name">Your name</label>
-            <input id="auth-name" name="name" maxlength="24" placeholder="Ada" autocomplete="name" />
-          </div>
           <div class="field">
-            <label for="auth-email">Email</label>
-            <input id="auth-email" name="email" type="email" inputmode="email" placeholder="you@example.com" autocomplete="email" required />
+            <label for="auth-name">Name</label>
+            <input id="auth-name" name="username" maxlength="24" placeholder="Ada" autocomplete="username" required />
+          </div>
+
+          <div class="field">
+            <label for="auth-password">Password</label>
+            <input id="auth-password" name="password" type="password" maxlength="200" placeholder="At least 6 characters" autocomplete="current-password" required />
           </div>
 
           <p class="form-note" id="auth-note" role="alert" hidden></p>
 
           <div class="auth-actions">
-            <button class="btn btn-primary" id="auth-submit" type="submit">Email me a sign-in code</button>
+            <button class="btn btn-primary" id="auth-submit" type="submit">Sign in</button>
             <button class="btn btn-secondary" id="auth-switch" type="button">Create an account</button>
           </div>
-          <p class="auth-fine">A code lasts ten minutes. Nothing else is emailed.</p>
-        </form>
-
-        <form class="auth-card" id="code-form" novalidate autocomplete="off" hidden>
-          <h2 class="auth-title">Check your email</h2>
-          <p class="panel-hint" id="code-hint">We sent a six-digit code.</p>
-
-          <div class="field">
-            <label for="code-input">Six-digit code</label>
-            <input id="code-input" class="mono code-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]*" placeholder="000000" required />
-          </div>
-
-          <p class="preview-code" id="preview-code" hidden></p>
-          <p class="form-note" id="code-note" role="alert" hidden></p>
-
-          <div class="auth-actions">
-            <button class="btn btn-primary" id="code-submit" type="submit">Verify code</button>
-            <button class="btn btn-secondary" id="code-resend" type="button">Send a new code</button>
-          </div>
-          <p class="auth-secondary"><button class="link-btn" id="code-change" type="button">Use a different email</button></p>
+          <p class="auth-fine">Accounts live in this browser. Nothing is emailed.</p>
         </form>
 
         <aside class="auth-side">
           <p class="eyebrow">What the account holds</p>
           <ul class="feature-list">
-            <li><strong>Every room code.</strong> Open a room and it is saved to your account, on any device.</li>
-            <li><strong>Friends.</strong> Add someone by email, then open your shared room in one click.</li>
+            <li><strong>Every room code.</strong> Open a room and it is saved to your account.</li>
+            <li><strong>Friends.</strong> Add someone by name, then open your shared room in one click.</li>
             <li><strong>Dark mode.</strong> One button, wherever you are.</li>
           </ul>
-          <p class="preview-banner" id="preview-banner" hidden></p>
-          <details class="mail-setup" id="mail-setup">
-            <summary>Email delivery</summary>
-            <p class="mail-status" id="mail-status"></p>
-            <p>Deploy the Apps Script in <code>mail/README.md</code>, then paste its Web App URL. Codes are sent from your Gmail and filed under the <strong>free buff</strong> label.</p>
-            <form class="inline-form" id="mail-form" autocomplete="off">
-              <label class="sr-only" for="mail-endpoint">Apps Script Web App URL</label>
-              <input id="mail-endpoint" type="url" placeholder="https://script.google.com/macros/s/…/exec" />
-              <button class="btn btn-secondary" type="submit">Use it</button>
-            </form>
-            <p class="mail-reset-row"><button class="link-btn" id="mail-reset" type="button" hidden>Clear saved URL</button></p>
-            <p class="section-note">Saved in this browser only. Put the same URL in <code>config.js</code> for everyone.</p>
-          </details>
-          <p class="auth-side-note">Account emails go only to you. Rooms are public to anyone holding the code.</p>
+          <p class="auth-side-note">Accounts are stored in this browser only. Rooms are public to anyone holding the code.</p>
         </aside>
       </div>
     </section>
@@ -139,18 +108,18 @@
           <h2 class="section-title" id="friends-title">Friends <span class="count" id="friends-count"></span></h2>
           <ul class="friends" id="friends"></ul>
           <form class="inline-form" id="friend-form" autocomplete="off">
-            <label class="sr-only" for="friend-email">Friend’s email</label>
-            <input id="friend-email" type="email" placeholder="friend@example.com" required />
+            <label class="sr-only" for="friend-name">Friend’s name</label>
+            <input id="friend-name" placeholder="Their chatter name" maxlength="24" required />
             <button class="btn btn-secondary" type="submit">Add friend</button>
           </form>
-          <p class="section-note">Adding is mutual, and they need a chatter account. “Chat” opens the room code you both use. Rooms are public to anyone holding the code.</p>
+          <p class="section-note">“Chat” opens a room code you both use — spell their name the same way. Rooms are public to anyone holding the code.</p>
         </section>
       </div>
     </section>
   </main>
 
   <footer class="landing-foot">
-    <p>Rooms are public to anyone holding the code. Messages travel through the ntfy relay and are kept for about twelve hours. Account emails are sent through Gmail.</p>
+    <p>Rooms are public to anyone holding the code. Messages travel through the ntfy relay and are kept for about twelve hours. Accounts are stored in the browser you create them in.</p>
   </footer>
 </section>
 
@@ -205,8 +174,6 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="./config.js"></script>
-<script src="./preview.js"></script>
 <script src="./account.js"></script>
 <script src="./app.js"></script>
 </body>
