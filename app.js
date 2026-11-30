@@ -178,12 +178,12 @@
     $('conv-meta-code').textContent = code;
     $('typing').hidden = true;
     $('input').value = '';
-    autoSize();
     renderAll();
     renderPeople();
 
     document.title = titleFromCode(code) + ' — chatter';
     showView('room');
+    autoSize();
     setStatus('connecting');
 
     connect();
