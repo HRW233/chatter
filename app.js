@@ -436,6 +436,9 @@
   function touchPresence() {
     if (!S.topic || !S.me) return;
     if (document.visibilityState === 'hidden') return;
+    /* A socket that is not open yet announces presence in its onopen; posting
+       here first would send a second hi for the same return. */
+    if (!S.ws || S.ws.readyState !== WebSocket.OPEN) return;
     if (Date.now() - S.presenceAt < PRESENCE_MIN_GAP_MS) return;
     sendPresence();
   }
