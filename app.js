@@ -13,6 +13,8 @@
   const HISTORY_SINCE = '12h';
   const PRESENCE_MIN_GAP_MS = 45000;
   const PEER_TTL_MS = 90000;
+  const AWAY_GRACE_MS = 5000;
+  const AWAY_MIN_GAP_MS = 12000;
   const TYPING_TTL_MS = 4500;
   const TYPING_MIN_GAP_MS = 4000;
   const GROUP_WINDOW_MS = 4 * 60 * 1000;
@@ -34,6 +36,9 @@
     messages: [],
     left: new Set(),
     saidBye: false,
+    away: false,
+    awayAt: 0,
+    awayTimer: null,
     sweeper: null,
     typingSentAt: 0,
     presenceAt: 0,
@@ -170,6 +175,10 @@
     S.messages = [];
     S.left = new Set();
     S.saidBye = false;
+    S.away = false;
+    S.awayAt = 0;
+    clearTimeout(S.awayTimer);
+    S.awayTimer = null;
     S.attempt = 0;
 
     $('room-title').textContent = titleFromCode(code);
@@ -195,30 +204,84 @@
     if (window.innerWidth > 820) $('input').focus();
   }
 
-  /* A bye is best effort and idempotent: the friend drops us as soon as one
-     arrives, and a second bye from the same session never writes a second note.
-     So every exit signal can call it — a hidden tab, pagehide, unload, going
-     back to the landing page. */
-  function sendBye() {
-    if (!S.topic || !S.me || S.saidBye) return;
-    S.saidBye = true;
+  /* Presence posts that must survive the page going away: no error handling,
+     no retries, and keepalive so the request outlives the document. */
+  function postSilently(payload) {
     try {
       fetch(RELAY_HTTP + '/' + S.topic, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-        body: JSON.stringify({ v: 1, t: 'bye', s: S.sid, n: S.me.name }),
+        body: JSON.stringify(payload),
         keepalive: true,
-      }).catch(function () { /* leaving anyway */ });
-    } catch (err) { /* leaving anyway */ }
+      }).catch(function () { /* best effort */ });
+    } catch (err) { /* best effort */ }
   }
 
-  /* Back in the room after a spell in the background: undo the bye, announce
-     presence immediately, and leave a later departure free to announce again. */
+  /* A bye is best effort and idempotent: the friend drops us as soon as one
+     arrives, and a second bye from the same session never writes a second note.
+     Only a real exit calls it — closing the tab, going back to the landing page
+     — because a bye is what writes the "left the room" line. */
+  function sendBye() {
+    cancelAway();
+    if (!S.topic || !S.me || S.saidBye) return;
+    S.saidBye = true;
+    S.away = false;
+    postSilently({ v: 1, t: 'bye', s: S.sid, n: S.me.name });
+  }
+
+  /* A tab switch is a pause, not a departure. Wait out a short grace period
+     before saying anything, so glancing at another tab publishes nothing. */
+  function startAway() {
+    if (!S.topic || !S.me) return;
+    clearTimeout(S.awayTimer);
+    S.awayTimer = setTimeout(sendAway, AWAY_GRACE_MS);
+  }
+
+  function cancelAway() {
+    clearTimeout(S.awayTimer);
+    S.awayTimer = null;
+  }
+
+  /* Away is the quiet half of leaving: the friend's list drops us, but nothing
+     is written into the conversation. A real bye still announces afterwards. */
+  function sendAway() {
+    S.awayTimer = null;
+    if (!S.topic || !S.me || S.away || S.saidBye) return;
+    if (document.visibilityState !== 'hidden') return;
+    const now = Date.now();
+    /* Keep a tab-flipping session well inside the relay's daily allowance. */
+    if (now - S.awayAt < AWAY_MIN_GAP_MS) return;
+    S.away = true;
+    S.awayAt = now;
+    S.presenceAt = now;
+    postSilently({ v: 1, t: 'away', s: S.sid, n: S.me.name, c: S.me.color, ts: now });
+  }
+
+  /* Back after an away or a cached page restore: if the room was told we were
+     gone, take it back with a single presence post. With nothing to undo, this
+     publishes nothing. */
   function announceBack() {
     if (!S.topic || !S.me) return;
+    if (!S.away && !S.saidBye) return;
+    S.away = false;
     S.saidBye = false;
     S.presenceAt = 0;
-    touchPresence();
+    sendPresence();
+  }
+
+  /* The tab is visible again: reconnect if the socket died, then undo any
+     departure announced while it was hidden. */
+  function resume() {
+    cancelAway();
+    if (!S.ws || S.ws.readyState > 1) {
+      S.away = false;
+      S.saidBye = false;
+      S.presenceAt = 0;
+      connect();
+      loadHistory();
+      return;
+    }
+    announceBack();
   }
 
   function leaveRoom() {
@@ -353,7 +416,7 @@
       return;
     }
 
-    if (payload.t === 'hi' || payload.t === 'ty' || payload.t === 'bye') {
+    if (payload.t === 'hi' || payload.t === 'ty' || payload.t === 'bye' || payload.t === 'away') {
       onPresence(payload, historical);
     }
   }
@@ -362,12 +425,16 @@
      how many messages an address may publish per day, so an idle tab stays quiet. */
   function sendPresence() {
     if (!S.topic || !S.me) return;
+    /* A reconnect while the tab is still hidden must not undo an away. */
+    if (S.away && document.visibilityState === 'hidden') return;
+    S.away = false;
     S.presenceAt = Date.now();
     publish({ v: 1, t: 'hi', s: S.sid, n: S.me.name, c: S.me.color, ts: S.presenceAt }).catch(function () { /* best effort */ });
   }
 
   function touchPresence() {
     if (!S.topic || !S.me) return;
+    if (document.visibilityState === 'hidden') return;
     if (Date.now() - S.presenceAt < PRESENCE_MIN_GAP_MS) return;
     sendPresence();
   }
@@ -377,15 +444,16 @@
     if (!sid || sid === S.sid) return;
     const now = Date.now();
 
-    if (p.t === 'bye') {
+    if (p.t === 'bye' || p.t === 'away') {
       const leaving = S.peers.get(sid);
       const name = (leaving && leaving.name) || String(p.n || '').slice(0, 24) || 'Your friend';
       S.peers.delete(sid);
       renderPeople();
       renderTyping();
-      /* A leave in the cached backlog is from an earlier session: drop the peer,
-         but don't write a note about it into the fresh room. */
-      if (!historical && !S.left.has(sid)) {
+      /* Away only empties the friend's list; the room stays quiet. A cached
+         backlog is history either way, so it never writes a note; a live bye
+         does, once per session. */
+      if (p.t === 'bye' && !historical && !S.left.has(sid)) {
         S.left.add(sid);
         addMessage({ note: true, text: name + ' left the room', ts: Date.now() });
       }
@@ -762,21 +830,28 @@
 
     document.addEventListener('visibilitychange', function () {
       if (!S.topic) return;
-      /* iOS Safari usually kills a backgrounded tab without ever firing
-         pagehide or unload, so going hidden counts as leaving the room. */
+      /* A hidden tab gets a grace period instead of an instant goodbye: a quick
+         tab switch publishes nothing, and a longer one only goes "away", which
+         drops us from the friend's list without a note. */
       if (document.visibilityState === 'hidden') {
-        sendBye();
+        startAway();
         return;
       }
-      if (!S.ws || S.ws.readyState > 1) {
-        connect();
-        loadHistory();
-      }
-      announceBack();
+      resume();
     });
 
-    window.addEventListener('pagehide', sendBye);
-    window.addEventListener('beforeunload', sendBye);
+    /* persisted means the page is heading into the back/forward cache, not
+       away: it may come back untouched, so this is not a departure. */
+    window.addEventListener('pagehide', function (event) {
+      cancelAway();
+      if (event.persisted) return;
+      sendBye();
+    });
+
+    window.addEventListener('pageshow', function (event) {
+      if (!event.persisted || !S.topic) return;
+      resume();
+    });
 
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(autoSize);
 
