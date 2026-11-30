@@ -32,6 +32,8 @@
     peers: new Map(),
     seen: new Set(),
     messages: [],
+    left: new Set(),
+    saidBye: false,
     sweeper: null,
     typingSentAt: 0,
     presenceAt: 0,
@@ -166,16 +168,18 @@
     S.peers = new Map();
     S.seen = new Set();
     S.messages = [];
+    S.left = new Set();
+    S.saidBye = false;
     S.attempt = 0;
 
     $('room-title').textContent = titleFromCode(code);
     $('room-code').textContent = code;
     $('conv-title').textContent = titleFromCode(code);
     $('conv-meta-code').textContent = code;
-    $('stream').textContent = '';
     $('typing').hidden = true;
     $('input').value = '';
     autoSize();
+    renderAll();
     renderPeople();
 
     document.title = titleFromCode(code) + ' — chatter';
@@ -191,7 +195,21 @@
     if (window.innerWidth > 820) $('input').focus();
   }
 
+  function sendBye() {
+    if (!S.topic || !S.me || S.saidBye) return;
+    S.saidBye = true;
+    try {
+      fetch(RELAY_HTTP + '/' + S.topic, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+        body: JSON.stringify({ v: 1, t: 'bye', s: S.sid, n: S.me.name }),
+        keepalive: true,
+      }).catch(function () { /* leaving anyway */ });
+    } catch (err) { /* leaving anyway */ }
+  }
+
   function leaveRoom() {
+    sendBye();
     clearInterval(S.sweeper);
     clearTimeout(S.reconnectTimer);
     if (S.ws) {
@@ -207,6 +225,8 @@
     S.messages = [];
     S.peers = new Map();
     S.seen = new Set();
+    S.left = new Set();
+    S.me = null;
     document.title = 'chatter — a room for two';
     $('join-heading').textContent = 'Join a room';
     $('join-hint').textContent = 'Paste the code a friend sent you.';
@@ -345,9 +365,15 @@
     const now = Date.now();
 
     if (p.t === 'bye') {
+      const leaving = S.peers.get(sid);
+      const name = (leaving && leaving.name) || String(p.n || '').slice(0, 24) || 'Your friend';
       S.peers.delete(sid);
       renderPeople();
       renderTyping();
+      if (!S.left.has(sid)) {
+        S.left.add(sid);
+        addMessage({ note: true, text: name + ' left the room', ts: Date.now() });
+      }
       return;
     }
 
@@ -389,6 +415,7 @@
       text: m.text,
       ts: m.ts,
       own: m.sid === S.sid,
+      note: !!m.note,
       failed: false,
     };
 
@@ -404,7 +431,8 @@
       maybeDayDivider(message);
       const node = messageNode(message);
       const prev = stream.querySelector('.msg:last-of-type');
-      if (prev && shouldGroup(prev, message)) node.classList.add('grouped');
+      const before = S.messages[S.messages.length - 2];
+      if (prev && before && !before.note && !message.note && shouldGroup(prev, message)) node.classList.add('grouped');
       node.classList.add('enter');
       stream.appendChild(node);
     } else {
@@ -435,6 +463,14 @@
   }
 
   function messageNode(m) {
+    if (m.note) {
+      const line = document.createElement('p');
+      line.className = 'msg-note';
+      line.dataset.ts = String(m.ts);
+      line.textContent = m.text;
+      return line;
+    }
+
     const wrap = document.createElement('article');
     wrap.className = 'msg ' + (m.own ? 'own' : 'them') + (m.failed ? ' failed' : '');
     wrap.dataset.id = m.id;
@@ -482,7 +518,7 @@
         stream.appendChild(divider);
       }
       const node = messageNode(m);
-      if (previous && previous.sid === m.sid && m.ts - previous.ts < GROUP_WINDOW_MS && sameDay(previous.ts, m.ts)) {
+      if (previous && !previous.note && !m.note && previous.sid === m.sid && m.ts - previous.ts < GROUP_WINDOW_MS && sameDay(previous.ts, m.ts)) {
         node.classList.add('grouped');
       }
       stream.appendChild(node);
@@ -630,8 +666,16 @@
 
   function autoSize() {
     const input = $('input');
+    const max = 148;
     input.style.height = 'auto';
-    input.style.height = Math.min(input.scrollHeight, 148) + 'px';
+    const border = input.offsetHeight - input.clientHeight;
+    let height = Math.min(input.scrollHeight + border, max);
+    input.style.height = height + 'px';
+    if (input.scrollHeight > input.clientHeight && height < max) {
+      height = Math.min(input.scrollHeight + border, max);
+      input.style.height = height + 'px';
+    }
+    input.style.overflowY = input.scrollHeight > input.clientHeight ? 'auto' : 'hidden';
   }
 
   /* ---------------- wiring ---------------- */
@@ -710,17 +754,7 @@
       touchPresence();
     });
 
-    window.addEventListener('beforeunload', function () {
-      if (!S.topic || !S.me) return;
-      try {
-        fetch(RELAY_HTTP + '/' + S.topic, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-          body: JSON.stringify({ v: 1, t: 'bye', s: S.sid, n: S.me.name }),
-          keepalive: true,
-        });
-      } catch (err) { /* leaving anyway */ }
-    });
+    window.addEventListener('beforeunload', sendBye);
 
     window.addEventListener('hashchange', route);
     route();
