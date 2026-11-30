@@ -14,7 +14,6 @@
   const PRESENCE_MIN_GAP_MS = 45000;
   const PEER_TTL_MS = 90000;
   const AWAY_GRACE_MS = 5000;
-  const AWAY_MIN_GAP_MS = 12000;
   const TYPING_TTL_MS = 4500;
   const TYPING_MIN_GAP_MS = 4000;
   const GROUP_WINDOW_MS = 4 * 60 * 1000;
@@ -37,7 +36,6 @@
     left: new Set(),
     saidBye: false,
     away: false,
-    awayAt: 0,
     awayTimer: null,
     sweeper: null,
     typingSentAt: 0,
@@ -176,7 +174,6 @@
     S.left = new Set();
     S.saidBye = false;
     S.away = false;
-    S.awayAt = 0;
     clearTimeout(S.awayTimer);
     S.awayTimer = null;
     S.attempt = 0;
@@ -249,12 +246,16 @@
     if (!S.topic || !S.me || S.away || S.saidBye) return;
     if (document.visibilityState !== 'hidden') return;
     const now = Date.now();
-    /* Keep a tab-flipping session well inside the relay's daily allowance. */
-    if (now - S.awayAt < AWAY_MIN_GAP_MS) return;
     S.away = true;
-    S.awayAt = now;
     S.presenceAt = now;
     postSilently({ v: 1, t: 'away', s: S.sid, n: S.me.name, c: S.me.color, ts: now });
+  }
+
+  /* Forget a departure we announced, leaving the next "here" free to go out. */
+  function clearDeparture() {
+    S.away = false;
+    S.saidBye = false;
+    S.presenceAt = 0;
   }
 
   /* Back after an away or a cached page restore: if the room was told we were
@@ -263,25 +264,25 @@
   function announceBack() {
     if (!S.topic || !S.me) return;
     if (!S.away && !S.saidBye) return;
-    S.away = false;
-    S.saidBye = false;
-    S.presenceAt = 0;
+    clearDeparture();
     sendPresence();
   }
 
-  /* The tab is visible again: reconnect if the socket died, then undo any
-     departure announced while it was hidden. */
+  /* The tab is visible again: reconnect if the socket is not open, then undo
+     any departure announced while it was hidden. A socket that is still
+     connecting announces presence itself in onopen, so this must not post a
+     second hi. */
   function resume() {
     cancelAway();
-    if (!S.ws || S.ws.readyState > 1) {
-      S.away = false;
-      S.saidBye = false;
-      S.presenceAt = 0;
-      connect();
-      loadHistory();
+    if (S.ws && S.ws.readyState === WebSocket.OPEN) {
+      announceBack();
       return;
     }
-    announceBack();
+    clearDeparture();
+    if (!S.ws || S.ws.readyState > 1) {
+      connect();
+      loadHistory();
+    }
   }
 
   function leaveRoom() {
@@ -445,18 +446,18 @@
     const now = Date.now();
 
     if (p.t === 'bye' || p.t === 'away') {
-      const leaving = S.peers.get(sid);
-      const name = (leaving && leaving.name) || String(p.n || '').slice(0, 24) || 'Your friend';
-      S.peers.delete(sid);
-      renderPeople();
-      renderTyping();
       /* Away only empties the friend's list; the room stays quiet. A cached
          backlog is history either way, so it never writes a note; a live bye
          does, once per session. */
       if (p.t === 'bye' && !historical && !S.left.has(sid)) {
+        const leaving = S.peers.get(sid);
+        const name = (leaving && leaving.name) || String(p.n || '').slice(0, 24) || 'Your friend';
         S.left.add(sid);
         addMessage({ note: true, text: name + ' left the room', ts: Date.now() });
       }
+      S.peers.delete(sid);
+      renderPeople();
+      renderTyping();
       return;
     }
 
