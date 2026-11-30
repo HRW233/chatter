@@ -703,13 +703,21 @@
     button.textContent = 'Checking…';
     toast('Checking the endpoint…');
 
-    /* A real Apps Script answers this with {ok:false,error:'unauthorized'}.
-       A wrong /exec or a sign-in page never calls the callback, so it fails. */
-    jsonp(url, { action: 'session', token: 'x' }, 12000).then(function (res) {
+    /* ping only answers after this deployment proves Gmail access and the
+       "free buff" label, so a broken setup cannot be saved as working. */
+    jsonp(url, { action: 'ping' }, 12000).then(function (res) {
       if (!res || typeof res !== 'object') throw new Error('bad_response');
-      lsSet(LS.mail, url);
-      toast('Endpoint saved. Send a code to try it.');
-      setTimeout(function () { location.reload(); }, 600);
+      if (res.ok) {
+        lsSet(LS.mail, url);
+        toast('Endpoint saved. Gmail access confirmed.');
+        setTimeout(function () { location.reload(); }, 600);
+        return;
+      }
+      if (res.error === 'mail_failed') {
+        toast('The endpoint answered, but Gmail access failed. Deploy the current Code.gs, reauthorize, then try again.');
+        return;
+      }
+      toast('That endpoint runs an older Code.gs. Deploy the current mail/Code.gs, then try again.');
     }).catch(function () {
       toast('That URL did not answer like the Apps Script. Check the deployment and try again.');
     }).finally(function () {

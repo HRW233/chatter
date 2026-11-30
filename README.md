@@ -40,4 +40,5 @@ config.js           public mail endpoint (empty = preview mode)
 mail/Code.gs        Apps Script: Gmail codes + Sheet storage
 mail/appsscript.json
 mail/README.md      setup and troubleshooting
+mail/test.js        Node harness for Code.gs (node mail/test.js)
 ```
