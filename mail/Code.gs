@@ -5,7 +5,7 @@
  * deploy it as a Web app, and put the /exec URL in config.js.
  * See mail/README.md for the five-minute setup.
  *
- * It sends every sign-in code from your own Gmail account and files the
+ * It sends every sign-in code from your own Gmail account and files the sent
  * message under the "free buff" label (created on first use).
  *
  * Actions (all called over JSONP, see doGet):
@@ -276,15 +276,28 @@ function sendCodeEmail(email, code, mode, name) {
   ].join('\n');
 
   var draft = GmailApp.createDraft(email, 'Your chatter code: ' + code, body, { name: 'chatter' });
+  var message;
   try {
-    label.addToThread(draft.getMessage().getThread());
+    message = draft.send();
   } catch (err) {
-    /* The label is part of the promise: never send an unlabeled code email. */
-    try { draft.deleteDraft(); } catch (cleanup) { /* nothing else to do */ }
-    console.error('Could not apply the "' + LABEL_NAME + '" label: ' + err);
+    try { draft.deleteDraft(); } catch (cleanup) { /* the draft may already be gone */ }
     throw err;
   }
-  draft.send();
+
+  /* Gmail keeps no custom label on a draft, and the sent copy is a new message,
+     so the label goes on the sent thread. Retry once, then trash the sent copy
+     rather than leave a code email outside the "free buff" label. */
+  try {
+    label.addToThread(message.getThread());
+  } catch (err) {
+    try {
+      label.addToThread(message.getThread());
+    } catch (retryErr) {
+      try { message.moveToTrash(); } catch (cleanup) { /* nothing else to do */ }
+      console.error('Could not apply the "' + LABEL_NAME + '" label: ' + retryErr);
+      throw retryErr;
+    }
+  }
 }
 
 /* ---------------- actions ---------------- */
@@ -320,7 +333,7 @@ function startCode(payload) {
 
   var code = randomCode();
   var salt = Utilities.getUuid();
-  addRow('codes', {
+  var codeRow = addRow('codes', {
     email: email,
     mode: mode,
     name: name,
@@ -335,6 +348,8 @@ function startCode(payload) {
   try {
     sendCodeEmail(email, code, mode, name);
   } catch (err) {
+    /* A failed send must not leave a usable code or count toward the caps. */
+    deleteRow('codes', codeRow);
     console.error(err);
     return fail('mail_failed');
   }

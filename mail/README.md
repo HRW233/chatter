@@ -20,9 +20,11 @@ and applies the label.
 5. **Deploy → New deployment → Web app**:
    - *Execute as:* **Me**
    - *Who has access:* **Anyone** (not “Anyone with a Google account”)
-6. Authorize when Google asks. The script creates a spreadsheet called
-   **chatter accounts** in your Drive and a Gmail label called **free buff** on
-   its first email.
+6. Authorize when Google asks — the consent includes Gmail, Sheets and the
+   `script.send_mail` scope used for the quota check. If you authorized an
+   earlier version, reauthorize after replacing `appsscript.json`. The script
+   creates a spreadsheet called **chatter accounts** in your Drive and a Gmail
+   label called **free buff** on its first email.
 7. Copy the **Web app URL** — it ends in `/exec`.
 8. Paste it into `config.js`:
 
@@ -63,8 +65,9 @@ The script creates one spreadsheet, **chatter accounts**, with five tabs:
 Codes and session tokens are stored as SHA-256 hashes, codes expire after ten
 minutes and allow five attempts. Sessions last thirty days. Sending is limited
 to five codes per email per hour and forty per hour overall, so a public endpoint
-cannot drain the Gmail quota. If the **free buff** label cannot be applied, the
-draft is deleted instead of being sent unlabeled.
+cannot drain the Gmail quota. If a code cannot be emailed, its row is deleted.
+If the **free buff** label cannot be applied after sending, the sent copy is
+moved to trash, the code is discarded and the request reports `mail_failed`.
 
 To keep the data somewhere else, set the script property `CHATTER_SHEET` to an
 existing spreadsheet's ID (Project Settings → Script properties).
@@ -73,14 +76,14 @@ existing spreadsheet's ID (Project Settings → Script properties).
 
 - Gmail consumer accounts can send roughly 100 recipients a day (Workspace
   accounts more). The script checks the remaining quota and reports
-  `mail_failed` rather than silently dropping a code. A failed labeling step also
-  returns `mail_failed`: no code email is ever sent outside the **free buff**
-  label.
+  `mail_failed` rather than silently dropping a code. Gmail keeps no custom
+  label on a draft, so the label is applied to the sent thread instead; if that
+  fails twice, the sent copy is moved to trash and `mail_failed` is returned.
 - The web app URL is public. That is normal for a sign-in endpoint: it only
   performs the actions above, and account data is protected by the code and the
   session token. Do not put other secrets in the script.
-- A Gmail filter is not used: the script adds the label to the draft's thread
-  before sending, so sent mail is labelled as well as the copy in **Sent**.
+- A Gmail filter is not used: the script sends the code and then labels the sent
+  thread, which labels both the **Sent** copy and the message the recipient sees.
 - If you edit the script, **Deploy → Manage deployments → Edit → New version**
   so the `/exec` URL serves the change.
 - Emails come from your own address. If you want a different sender name, change
@@ -100,6 +103,7 @@ Check the Gmail **Sent** folder and the **free buff** label, the spam folder on
 the receiving side, and the remaining quota in the Apps Script execution log.
 
 **A code is refused and Executions shows “Could not apply the "free buff" label”.**
-Nothing was sent: the script deletes the draft rather than email a code outside
-the label. Creating labels needs the Gmail scope in `appsscript.json`; restore
-the scope, deploy a new version and try again.
+The email had already gone out, so the script moved the sent copy to trash and
+discarded the code; request a fresh one. Labelling needs the Gmail scope in
+`appsscript.json`, and the quota check needs `script.send_mail`; add any missing
+scope, deploy a new version and reauthorize.
