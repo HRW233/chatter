@@ -41,6 +41,11 @@ Until an endpoint is set, the site runs in **preview mode**: the six-digit code
 is shown on screen and accounts stay in the browser. That is deliberate so the
 app is usable before you set this up.
 
+The **Email delivery** panel pings the deployment before saving its URL. The
+ping only succeeds when the script can create the **free buff** label and still
+has Gmail quota, so a missing scope or a broken deployment is refused there
+instead of failing at your first sign-up.
+
 ## Checking it works
 
 1. Sign up on the site with your own email.
@@ -86,6 +91,9 @@ existing spreadsheet's ID (Project Settings → Script properties).
   thread, which labels both the **Sent** copy and the message the recipient sees.
 - If you edit the script, **Deploy → Manage deployments → Edit → New version**
   so the `/exec` URL serves the change.
+- `node mail/test.js` runs the VM harness: it stubs Gmail and Sheets and checks
+  49 behaviours, including that the label is applied after the send, that a
+  failed send leaves no code behind, and that the manifest keeps both scopes.
 - Emails come from your own address. If you want a different sender name, change
   `{ name: 'chatter' }` in `sendCodeEmail`.
 - To use a different label, change `LABEL_NAME` at the top of `Code.gs`.
@@ -97,6 +105,12 @@ Deployment access is not **Anyone**, or the URL is not the `/exec` one. Open the
 URL in a private window: it should return `{"ok":false,"error":"bad_request"}`,
 not a Google sign-in page. The setup card stays available in live mode: open
 **Email delivery** and paste the right URL (or **Clear saved URL**).
+
+**Google says “chatter” isn't verified.**
+That is the normal consent screen for your own script: choose **Advanced → Go to
+chatter (unsafe)** and grant the scopes. It is your project, not a third-party
+app, and the warning appears because the project has not gone through Google's
+verification review.
 
 **No email arrives.**
 Check the Gmail **Sent** folder and the **free buff** label, the spam folder on

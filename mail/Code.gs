@@ -9,7 +9,7 @@
  * message under the "free buff" label (created on first use).
  *
  * Actions (all called over JSONP, see doGet):
- *   start, verify, session, signout,
+ *   start, verify, session, signout, ping,
  *   saveRoom, forgetRoom, addFriend, removeFriend
  */
 
@@ -66,6 +66,7 @@ function handle(payload) {
       case 'start': return startCode(payload);
       case 'verify': return verifyCode(payload);
       case 'session': return sessionAction(payload);
+      case 'ping': return pingAction();
       case 'signout': return signOutAction(payload);
       case 'saveRoom': return saveRoomAction(payload);
       case 'forgetRoom': return forgetRoomAction(payload);
@@ -301,6 +302,21 @@ function sendCodeEmail(email, code, mode, name) {
 }
 
 /* ---------------- actions ---------------- */
+
+/* Used by the site's Email delivery panel: answers only when this deployment
+   can create the label and still has Gmail quota, so a broken setup cannot be
+   saved as if it worked. */
+function pingAction() {
+  try {
+    var label = GmailApp.getUserLabelByName(LABEL_NAME);
+    if (!label) label = GmailApp.createLabel(LABEL_NAME);
+    if (MailApp.getRemainingDailyQuota() < 1) return fail('mail_failed');
+    return { ok: true };
+  } catch (err) {
+    console.error(err);
+    return fail('mail_failed');
+  }
+}
 
 function startCode(payload) {
   var email = normEmail(payload.email);
