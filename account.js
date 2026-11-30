@@ -708,7 +708,7 @@
     jsonp(url, { action: 'session', token: 'x' }, 12000).then(function (res) {
       if (!res || typeof res !== 'object') throw new Error('bad_response');
       lsSet(LS.mail, url);
-      toast('Email delivery connected');
+      toast('Endpoint saved. Send a code to try it.');
       setTimeout(function () { location.reload(); }, 600);
     }).catch(function () {
       toast('That URL did not answer like the Apps Script. Check the deployment and try again.');
