@@ -23,8 +23,8 @@ and applies the label.
 6. Authorize when Google asks — the consent includes Gmail, Sheets and the
    `script.send_mail` scope used for the quota check. If you authorized an
    earlier version, reauthorize after replacing `appsscript.json`. The script
-   creates a spreadsheet called **chatter accounts** in your Drive and a Gmail
-   label called **free buff** on its first email.
+   creates a spreadsheet called **chatter accounts** in your Drive and, on
+   first use, a Gmail label called **free buff**.
 7. Copy the **Web app URL** — it ends in `/exec`.
 8. Paste it into `config.js`:
 
@@ -92,7 +92,7 @@ existing spreadsheet's ID (Project Settings → Script properties).
 - If you edit the script, **Deploy → Manage deployments → Edit → New version**
   so the `/exec` URL serves the change.
 - `node mail/test.js` runs the VM harness: it stubs Gmail and Sheets and checks
-  49 behaviours, including that the label is applied after the send, that a
+  53 behaviours, including that the label is applied after the send, that a
   failed send leaves no code behind, and that the manifest keeps both scopes.
 - Emails come from your own address. If you want a different sender name, change
   `{ name: 'chatter' }` in `sendCodeEmail`.
