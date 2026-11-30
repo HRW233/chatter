@@ -854,6 +854,9 @@
 
     window.addEventListener('pageshow', function (event) {
       if (!event.persisted || !S.topic) return;
+      /* Restored into a background tab: stay quiet, or go away, instead of
+         announcing presence for a tab nobody is looking at. */
+      if (document.visibilityState === 'hidden') { startAway(); return; }
       resume();
     });
 
