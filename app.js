@@ -11,9 +11,10 @@
   const RELAY_WS = 'wss://ntfy.sh';
   const TOPIC_PREFIX = 'chatter-';
   const HISTORY_SINCE = '12h';
-  const HEARTBEAT_MS = 12000;
-  const PEER_TTL_MS = 34000;
+  const PRESENCE_MIN_GAP_MS = 45000;
+  const PEER_TTL_MS = 180000;
   const TYPING_TTL_MS = 4500;
+  const TYPING_MIN_GAP_MS = 4000;
   const GROUP_WINDOW_MS = 4 * 60 * 1000;
   const COLORS = ['#2e4bff', '#b4351e', '#1f7a5c', '#7a4bc4', '#a8672a', '#0f6e8c'];
   const SUFFIX_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
@@ -31,9 +32,9 @@
     peers: new Map(),
     seen: new Set(),
     messages: [],
-    heartbeat: null,
     sweeper: null,
     typingSentAt: 0,
+    presenceAt: 0,
     reconnectTimer: null,
   };
 
@@ -184,17 +185,13 @@
     connect();
     loadHistory();
 
-    clearInterval(S.heartbeat);
     clearInterval(S.sweeper);
-    sendPresence();
-    S.heartbeat = setInterval(sendPresence, HEARTBEAT_MS);
     S.sweeper = setInterval(sweepPeers, 5000);
 
     if (window.innerWidth > 820) $('input').focus();
   }
 
   function leaveRoom() {
-    clearInterval(S.heartbeat);
     clearInterval(S.sweeper);
     clearTimeout(S.reconnectTimer);
     if (S.ws) {
@@ -328,9 +325,18 @@
     }
   }
 
+  /* Presence is announced by activity, not a heartbeat: the public relay caps
+     how many messages an address may publish per day, so an idle tab stays quiet. */
   function sendPresence() {
     if (!S.topic || !S.me) return;
-    publish({ v: 1, t: 'hi', s: S.sid, n: S.me.name, c: S.me.color }).catch(function () { /* retried by heartbeat */ });
+    S.presenceAt = Date.now();
+    publish({ v: 1, t: 'hi', s: S.sid, n: S.me.name, c: S.me.color, ts: S.presenceAt }).catch(function () { /* best effort */ });
+  }
+
+  function touchPresence() {
+    if (!S.topic || !S.me) return;
+    if (Date.now() - S.presenceAt < PRESENCE_MIN_GAP_MS) return;
+    sendPresence();
   }
 
   function onPresence(p) {
@@ -346,10 +352,11 @@
     }
 
     const existing = S.peers.get(sid) || { name: '', color: '#82887f', typingUntil: 0 };
+    const sentAt = Number(p.ts);
     const peer = {
       name: String(p.n || existing.name || 'Guest').slice(0, 24),
       color: typeof p.c === 'string' ? p.c : existing.color,
-      seen: now,
+      seen: p.t === 'ty' || !sentAt ? now : Math.min(now, sentAt),
       typingUntil: p.t === 'ty' ? now + TYPING_TTL_MS : existing.typingUntil,
     };
     const isNew = !S.peers.has(sid);
@@ -604,6 +611,7 @@
 
     try {
       await publish({ v: 1, t: 'msg', s: S.sid, k: id, n: S.me.name, c: S.me.color, x: clean, ts: ts });
+      S.presenceAt = Date.now();
     } catch (err) {
       markFailed(id);
       toast('That message did not send. Check your connection.');
@@ -671,9 +679,10 @@
     $('input').addEventListener('input', function () {
       autoSize();
       const now = Date.now();
-      if (S.topic && now - S.typingSentAt > 2500) {
+      if (S.topic && now - S.typingSentAt > TYPING_MIN_GAP_MS) {
         S.typingSentAt = now;
         publish({ v: 1, t: 'ty', s: S.sid, n: S.me.name, c: S.me.color }).catch(function () { /* optional */ });
+        touchPresence();
       }
     });
 
@@ -690,11 +699,15 @@
       if (S.code) copyText(S.code, 'Room code copied');
     });
 
+    window.addEventListener('focus', touchPresence);
+
     document.addEventListener('visibilitychange', function () {
-      if (document.visibilityState === 'visible' && S.topic && (!S.ws || S.ws.readyState > 1)) {
+      if (document.visibilityState !== 'visible' || !S.topic) return;
+      if (!S.ws || S.ws.readyState > 1) {
         connect();
         loadHistory();
       }
+      touchPresence();
     });
 
     window.addEventListener('beforeunload', function () {
